@@ -350,6 +350,20 @@ function garantirColunaSync_() {
   return true;
 }
 
+/* Pede as credenciais na hora e guarda nas propriedades do script (não no código). */
+function configurarCredenciais() {
+  var ui = SpreadsheetApp.getUi();
+  var email = ui.prompt('CRM Onne', 'E-mail de integração:', ui.ButtonSet.OK_CANCEL);
+  if (email.getSelectedButton() !== ui.Button.OK) return;
+  var senha = ui.prompt('CRM Onne', 'Senha do usuário de integração:', ui.ButtonSet.OK_CANCEL);
+  if (senha.getSelectedButton() !== ui.Button.OK) return;
+  PropertiesService.getScriptProperties().setProperties({
+    PB_EMAIL: email.getResponseText().trim(),
+    PB_PASSWORD: senha.getResponseText()
+  });
+  ui.alert('Credenciais salvas nas propriedades do script.');
+}
+
 function criarColunaSincronizacao() {
   var criada = garantirColunaSync_();
   SpreadsheetApp.getActiveSpreadsheet().toast(
@@ -362,6 +376,7 @@ function onOpen() {
   try { garantirColunaSync_(); } catch (err) {}
   SpreadsheetApp.getUi()
     .createMenu('Onne')
+    .addItem('Configurar credenciais do CRM', 'configurarCredenciais')
     .addItem('Criar coluna de sincronização', 'criarColunaSincronizacao')
     .addItem('Sincronizar leads pendentes com o CRM', 'sincronizarPlanilha')
     .addItem('Instalar sincronização automática (10 min)', 'instalarTrigger')
