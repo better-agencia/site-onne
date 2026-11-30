@@ -329,10 +329,42 @@ function doGet(e) {
 
 /* --------------------- Sincronização das linhas antigas -------------------- */
 
+function getLeadSheet_() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheets = ss.getSheets();
+  for (var i = 0; i < sheets.length; i++) {
+    if (String(sheets[i].getName()).toLowerCase() === TARGET_SHEET.toLowerCase()) return sheets[i];
+  }
+  return sheets[0];
+}
+
+/* Cria a coluna final na abertura da planilha, sem precisar de um lead novo. */
+function garantirColunaSync_() {
+  var sh = getLeadSheet_();
+  if (!sh) return false;
+  var headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) {
+    return String(h == null ? '' : h).trim();
+  });
+  if (headers.indexOf(SYNC_HEADER) !== -1) return false;
+  sh.getRange(1, headers.length + 1).setValue(SYNC_HEADER);
+  return true;
+}
+
+function criarColunaSincronizacao() {
+  var criada = garantirColunaSync_();
+  SpreadsheetApp.getActiveSpreadsheet().toast(
+    criada ? 'Coluna "' + SYNC_HEADER + '" criada.' : 'A coluna já existe.',
+    'Onne → CRM', 6
+  );
+}
+
 function onOpen() {
+  try { garantirColunaSync_(); } catch (err) {}
   SpreadsheetApp.getUi()
     .createMenu('Onne')
+    .addItem('Criar coluna de sincronização', 'criarColunaSincronizacao')
     .addItem('Sincronizar leads pendentes com o CRM', 'sincronizarPlanilha')
+    .addItem('Diagnóstico (aba \"Diagnóstico CRM\")', 'diagnostico')
     .addToUi();
 }
 
@@ -358,13 +390,13 @@ function rowToParams_(headers, values) {
 
 function sincronizarPlanilha() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sh = null;
-  var sheets = ss.getSheets();
-  for (var i = 0; i < sheets.length; i++) {
-    if (String(sheets[i].getName()).toLowerCase() === TARGET_SHEET.toLowerCase()) { sh = sheets[i]; break; }
+  var sh = getLeadSheet_();
+  if (!sh || sh.getLastRow() < 2) {
+    var msg = 'Nenhuma linha de lead encontrada na aba ' + (sh ? sh.getName() : '(nenhuma)');
+    Logger.log(msg);
+    if (ss) ss.toast(msg, 'Onne → CRM', 8);
+    return;
   }
-  if (!sh) sh = ss.getSheets()[0];
-  if (!sh || sh.getLastRow() < 2) return;
 
   var headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) {
     return String(h == null ? '' : h).trim();
@@ -395,5 +427,67 @@ function sincronizarPlanilha() {
     }
   });
 
-  ss.toast('Sincronizados: ' + ok + ' | Já marcados: ' + pulados + ' | Erros: ' + erros, 'Onne → CRM', 8);
+  var resumo = 'Sincronizados: ' + ok + ' | Já marcados: ' + pulados + ' | Erros: ' + erros;
+  Logger.log(resumo + ' | aba: ' + sh.getName() + ' | coluna OK: ' + syncCol + ' | linhas: ' + values.length);
+  ss.toast(resumo, 'Onne → CRM', 8);
+}
+
+/* Grava um relatório do que o script está vendo numa aba Diagnóstico CRM. */
+function diagnostico() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = getLeadSheet_();
+  var linhas = [];
+  linhas.push('Planilha ativa: ' + (ss ? ss.getName() : '(nenhuma)'));
+  linhas.push('Aba usada para leads: ' + (sh ? sh.getName() : '(nenhuma)'));
+  if (!sh) {
+    Logger.log(linhas.join('\n'));
+    return;
+  }
+
+  var lastRow = sh.getLastRow(), lastCol = sh.getLastColumn();
+  linhas.push('Linhas: ' + lastRow + ' | Colunas: ' + lastCol);
+  var headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) {
+    return String(h == null ? '' : h).trim();
+  });
+  linhas.push('Primeiros cabeçalhos: ' + headers.slice(0, 8).join(' | '));
+  linhas.push('Últimos cabeçalhos: ' + headers.slice(-6).join(' | '));
+
+  var syncIdx = headers.indexOf(SYNC_HEADER) + 1;
+  linhas.push('Coluna "' + SYNC_HEADER + '": ' + (syncIdx ? syncIdx + ' (' + columnLetter_(syncIdx) + ')' : 'NÃO EXISTE'));
+  if (syncIdx) {
+    var marks = sh.getRange(2, syncIdx, Math.max(1, lastRow - 1), 1).getValues().map(function (r) {
+      return String(r[0] == null ? '' : r[0]).trim();
+    });
+    var ok = marks.filter(function (v) { return /^OK/i.test(v); }).length;
+    var err = marks.filter(function (v) { return /^ERRO/i.test(v); }).length;
+    linhas.push('Marcados OK: ' + ok + ' | ERRO: ' + err + ' | em branco: ' + (marks.length - ok - err));
+    if (err) linhas.push('Exemplo de ERRO: ' + marks.filter(function (v) { return /^ERRO/i.test(v); })[0]);
+  }
+
+  var props = PropertiesService.getScriptProperties();
+  linhas.push('PB_EMAIL: ' + (props.getProperty('PB_EMAIL') || 'NÃO CONFIGURADO'));
+  linhas.push('PB_PASSWORD: ' + (props.getProperty('PB_PASSWORD') ? 'configurado' : 'NÃO CONFIGURADO'));
+  try { pbToken_(); linhas.push('Login no PocketBase: OK'); }
+  catch (e) { linhas.push('Login no PocketBase: ERRO ' + String(e)); }
+
+  if (lastRow > 1) {
+    var sample = rowToParams_(headers, sh.getRange(2, 1, 1, lastCol).getValues()[0]);
+    linhas.push('Exemplo de lead da linha 2: ' + JSON.stringify(mapLead_(sample)));
+  }
+
+  Logger.log(linhas.join('\n'));
+  var ds = ss.getSheetByName('Diagnóstico CRM') || ss.insertSheet('Diagnóstico CRM');
+  ds.clear();
+  linhas.forEach(function (texto, i) { ds.getRange(i + 1, 1).setValue(texto); });
+  ss.toast('Diagnóstico gravado na aba "Diagnóstico CRM".', 'Onne → CRM', 8);
+}
+
+function columnLetter_(n) {
+  var s = '';
+  while (n > 0) {
+    n--;
+    s = String.fromCharCode(65 + (n % 26)) + s;
+    n = Math.floor(n / 26);
+  }
+  return s;
 }
