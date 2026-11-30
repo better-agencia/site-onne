@@ -19,6 +19,7 @@ var PB_URL = 'https://bd-clientes-pocketbase.9lzhv3.easypanel.host';
 var PB_COLLECTION = 'leads';
 var CONTA_CLIENTE = 'Onne';
 var TARGET_SHEET = 'Leads';
+var SYNC_HEADER = 'Sincronizado no CRM';
 
 var ACCENTS = 'áàãâäéêèíìóõôöúüç';
 var PLAIN = 'aaaaaeeeeiioooouuuc';
@@ -139,6 +140,13 @@ function sheet_(e) {
     sh.getRange(1, headers.length).setValue(header);
   });
 
+  /* Última coluna: marcação de OK para os leads já enviados ao CRM. */
+  if (headers.indexOf(SYNC_HEADER) === -1) {
+    headers.push(SYNC_HEADER);
+    keyByHeader.push(norm(SYNC_HEADER));
+    sh.getRange(1, headers.length).setValue(SYNC_HEADER);
+  }
+
   var stamp = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm:ss');
   var row = headers.map(function (h, i) {
     if (i === 0 || norm(h) === 'datahora') return stamp;
@@ -148,8 +156,14 @@ function sheet_(e) {
     if (key === 'whatsapp' && value === '') value = np.telefone || '';
     return value;
   });
+  var targetRow = sh.getLastRow() + 1;
   sh.appendRow(row);
-  return sh.getName();
+  return {
+    sheet: sh,
+    row: targetRow,
+    syncCol: headers.indexOf(SYNC_HEADER) + 1,
+    headers: headers
+  };
 }
 
 /* ------------------------------ PocketBase -------------------------------- */
@@ -282,11 +296,13 @@ function mapLead_(params) {
 
 function doGet(e) {
   var p = (e && e.parameter) || {};
-  var sheetName;
+  var info;
   try {
-    sheetName = sheet_(e);
+    info = sheet_(e);
   } catch (err) {
-    sheetName = 'erro: ' + String(err);
+    return ContentService
+      .createTextOutput(JSON.stringify({ status: 'partial', message: 'Falha ao gravar na planilha', error: String(err) }))
+      .setMimeType(ContentService.MimeType.JSON);
   }
 
   var crm;
@@ -296,12 +312,88 @@ function doGet(e) {
     crm = { ok: false, error: String(err) };
   }
 
+  var mark = crm.ok
+    ? 'OK ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm:ss') + ' · ' + crm.id
+    : 'ERRO ' + String(crm.error).slice(0, 200);
+  try { info.sheet.getRange(info.row, info.syncCol).setValue(mark); } catch (err) {}
+
   return ContentService
     .createTextOutput(JSON.stringify({
       status: crm.ok ? 'success' : 'partial',
       message: crm.ok ? 'Lead registrado no CRM' : 'Lead salvo na planilha, mas falhou no CRM',
-      sheet: sheetName,
+      sheet: info.sheet.getName(),
       pocketbase: crm
     }))
     .setMimeType(ContentService.MimeType.JSON);
+}
+
+/* --------------------- Sincronização das linhas antigas -------------------- */
+
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('Onne')
+    .addItem('Sincronizar leads pendentes com o CRM', 'sincronizarPlanilha')
+    .addToUi();
+}
+
+function keyForHeader_(header) {
+  var hn = norm(header);
+  for (var k in HEADER_BY_KEY) {
+    if (norm(HEADER_BY_KEY[k]) === hn) return k;
+  }
+  return hn;
+}
+
+/* Reconstrói os parâmetros do site a partir de uma linha da planilha. */
+function rowToParams_(headers, values) {
+  var np = {};
+  headers.forEach(function (h, i) {
+    var key = keyForHeader_(h);
+    var value = values[i];
+    if (value === '' || value === null || value === undefined) return;
+    if (np[key] === undefined || np[key] === '') np[key] = String(value).trim();
+  });
+  return np;
+}
+
+function sincronizarPlanilha() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sh = null;
+  var sheets = ss.getSheets();
+  for (var i = 0; i < sheets.length; i++) {
+    if (String(sheets[i].getName()).toLowerCase() === TARGET_SHEET.toLowerCase()) { sh = sheets[i]; break; }
+  }
+  if (!sh) sh = ss.getSheets()[0];
+  if (!sh || sh.getLastRow() < 2) return;
+
+  var headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) {
+    return String(h == null ? '' : h).trim();
+  });
+  if (headers.indexOf(SYNC_HEADER) === -1) {
+    headers.push(SYNC_HEADER);
+    sh.getRange(1, headers.length).setValue(SYNC_HEADER);
+  }
+  var syncCol = headers.indexOf(SYNC_HEADER) + 1;
+  var lastCol = Math.max(headers.length, sh.getLastColumn());
+  var values = sh.getRange(2, 1, sh.getLastRow() - 1, lastCol).getValues();
+
+  var ok = 0, erros = 0, pulados = 0;
+  values.forEach(function (row, idx) {
+    var atual = String(row[syncCol - 1] == null ? '' : row[syncCol - 1]).trim();
+    if (/^OK/i.test(atual)) { pulados++; return; }
+    var np = rowToParams_(headers, row);
+    if (!np.nome && !np.email && !np.whatsapp && !np.telefone) { pulados++; return; }
+    try {
+      var crm = pbCreateLead_(mapLead_(np));
+      sh.getRange(idx + 2, syncCol).setValue(
+        'OK ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm:ss') + ' · ' + crm.id
+      );
+      ok++;
+    } catch (err) {
+      sh.getRange(idx + 2, syncCol).setValue('ERRO ' + String(err).slice(0, 200));
+      erros++;
+    }
+  });
+
+  ss.toast('Sincronizados: ' + ok + ' | Já marcados: ' + pulados + ' | Erros: ' + erros, 'Onne → CRM', 8);
 }
