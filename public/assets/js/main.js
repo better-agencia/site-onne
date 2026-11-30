@@ -6,8 +6,9 @@
   "use strict";
 
   var CONFIG = {
-    /* Google Apps Script que grava os leads na planilha do CRM Better. */
-    endpoint: "https://script.google.com/macros/s/AKfycbziARCpnk-IMATan3XJfmYcJ8UAnRDUm7Nf-OMlu3n5khmjDleT-6_-wTqCXD84C9YOGA/exec"
+    /* Google Apps Script que grava os leads na planilha do CRM da Better (cliente ONNE). */
+    endpoint: "https://script.google.com/macros/s/AKfycbziARCpnk-IMATan3XJfmYcJ8UAnRDUm7Nf-OMlu3n5khmjDleT-6_-wTqCXD84C9YOGA/exec",
+    cliente: "ONNE"
   };
 
   var reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -347,36 +348,99 @@
     if (urlInterest && contactForm) setFormInterest(contactForm, urlInterest);
   } catch (err) {}
 
-  /* ---------- Formulários ---------- */
-  function collectUtm() {
-    var utm = { utm_source: "", utm_medium: "", utm_campaign: "", utm_term: "", utm_content: "" };
-    var keys = Object.keys(utm);
-    function read(target) {
-      try {
-        var u = new URL(target);
-        keys.forEach(function (k) { if (!utm[k]) utm[k] = u.searchParams.get(k) || ""; });
-      } catch (err) {}
-    }
-    read(window.location.href);
-    if (!utm.utm_source && document.referrer) read(document.referrer);
+  /* ---------- Formulários / UTMs ---------- */
+  /* A primeira atribuição da sessão prevalece: se o usuário entrou por um
+     anúncio e navegou para páginas internas (sem UTMs), mantemos a origem
+     original em vez de deixar os campos vazios ou sobrescrever. */
+  var UTM_KEYS = ["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "gclid", "fbclid"];
+  var UTM_STORE = "onne_utm";
+
+  function readParams(target) {
+    var out = {};
     try {
-      var saved = sessionStorage.getItem("onne_utm");
-      if (saved && !utm.utm_source) {
-        var parsed = JSON.parse(saved);
-        keys.forEach(function (k) { if (!utm[k]) utm[k] = parsed[k] || ""; });
-      }
-    } catch (err) {}
+      var u = new URL(target, window.location.href);
+      UTM_KEYS.forEach(function (k) { out[k] = u.searchParams.get(k) || ""; });
+    } catch (err) {
+      UTM_KEYS.forEach(function (k) { out[k] = ""; });
+    }
+    return out;
+  }
+
+  function hasAttribution(o) {
+    return UTM_KEYS.some(function (k) { return !!o[k]; });
+  }
+
+  function readStoredUtm() {
+    try {
+      var raw = sessionStorage.getItem(UTM_STORE);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      var out = {};
+      UTM_KEYS.forEach(function (k) { out[k] = parsed[k] || ""; });
+      return hasAttribution(out) ? out : null;
+    } catch (err) { return null; }
+  }
+
+  function saveUtm(utm) {
+    try { sessionStorage.setItem(UTM_STORE, JSON.stringify(utm)); } catch (err) {}
+  }
+
+  function collectUtm() {
+    /* 1) Dados já consolidados no início da sessão têm prioridade. */
+    var stored = readStoredUtm();
+    if (stored) return stored;
+    /* 2) Senão, lê a URL atual; se vazia, tenta o referrer. */
+    var utm = readParams(window.location.href);
+    if (!hasAttribution(utm) && document.referrer) {
+      var ref = readParams(document.referrer);
+      if (hasAttribution(ref)) utm = ref;
+    }
+    /* 3) Consolida na sessão para não perder em navegação interna. */
+    if (hasAttribution(utm)) saveUtm(utm);
     return utm;
   }
 
-  if (!document.querySelector("[data-utm-saved]")) {
-    try {
-      var utmNow = collectUtm();
-      if (utmNow.utm_source || utmNow.utm_campaign) {
-        sessionStorage.setItem("onne_utm", JSON.stringify(utmNow));
-      }
-    } catch (err) {}
+  /* Exposto para o painel de WhatsApp reaproveitar a mesma atribuição. */
+  window.ONNE = window.ONNE || {};
+  window.ONNE.collectUtm = collectUtm;
+  window.ONNE.CONFIG = CONFIG;
+
+  /* Consolida a atribuição logo no carregamento (uma vez por página). */
+  collectUtm();
+
+  /* Campos comuns a TODO lead enviado ao CRM da Better (cliente ONNE). */
+  function commonData(form) {
+    var data = {
+      cliente: CONFIG.cliente,
+      origem: window.location.pathname,
+      pagina: document.title,
+      url: window.location.href,
+      referrer: document.referrer || "",
+      enviadoEm: new Date().toISOString(),
+      formulario: form ? (form.id || form.getAttribute("data-interest") || "lead-form") : "whatsapp"
+    };
+    var utm = collectUtm();
+    UTM_KEYS.forEach(function (k) { data[k] = utm[k] || ""; });
+    return data;
   }
+
+  window.ONNE.commonData = commonData;
+
+  /* Envio padronizado ao Apps Script. Não lança erro: retorna Promise
+     que resolve true/false, para o chamador decidir o feedback. */
+  function sendToCrm(data, endpointOverride) {
+    var endpoint = endpointOverride || CONFIG.endpoint;
+    if (!endpoint) return Promise.resolve(true);
+    var qs = Object.keys(data).map(function (k) {
+      return encodeURIComponent(k) + "=" + encodeURIComponent(data[k] == null ? "" : data[k]);
+    }).join("&");
+    return fetch(endpoint + (endpoint.indexOf("?") > -1 ? "&" : "?") + qs, { method: "GET", mode: "cors" })
+      .then(function (res) { if (!res.ok) throw new Error("HTTP " + res.status); return res.text(); })
+      .then(function (txt) { return /success/i.test(txt); })
+      .catch(function () { return false; });
+  }
+
+  window.ONNE.sendToCrm = sendToCrm;
 
   function markField(field, invalid) {
     if (!field) return;
@@ -466,11 +530,10 @@
       var info = interestInfo(area);
       data.area = normalizeInterest(area) || area;
       data.vertical = info ? info.label : data.area;
-      data.origem = window.location.pathname;
-      data.pagina = document.title;
 
-      var utm = collectUtm();
-      Object.keys(utm).forEach(function (k) { data[k] = utm[k]; });
+      /* Campos comuns ao CRM da Better: cliente=ONNE, UTMs, origem, página... */
+      var common = commonData(form);
+      Object.keys(common).forEach(function (k) { data[k] = common[k]; });
 
       var submitBtn = form.querySelector(".submit");
       if (submitBtn) submitBtn.disabled = true;
@@ -498,14 +561,9 @@
         return;
       }
 
-      var qs = Object.keys(data).map(function (k) {
-        return encodeURIComponent(k) + "=" + encodeURIComponent(data[k] == null ? "" : data[k]);
-      }).join("&");
-
-      fetch(endpoint + (endpoint.indexOf("?") > -1 ? "&" : "?") + qs, { method: "GET", mode: "cors" })
-        .then(function (res) { if (!res.ok) throw new Error("HTTP " + res.status); return res.text(); })
-        .then(function (txt) { if (/success/i.test(txt)) finishOk(); else finishErr(); })
-        .catch(finishErr);
+      sendToCrm(data, endpoint).then(function (ok) {
+        if (ok) finishOk(); else finishErr();
+      });
     });
   });
 

@@ -112,21 +112,29 @@ const WA_URL = `https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(WA_TEXT)}`;
     if (!validate()) { setStatus('Confira os campos destacados.', 'error'); return; }
     var nome = form.querySelector('#wa-nome').value.trim();
     var tel = form.querySelector('#wa-telefone').value.trim();
+    /* Mesmo contrato dos formulários: cliente=ONNE, UTMs consolidadas da sessão,
+       area/vertical, origem e página. O main.js expõe ONNE.commonData/sendToCrm. */
     var payload = {
       nome: nome,
       telefone: tel,
+      email: '',
+      empresa: '',
+      mensagem: 'Contato iniciado pelo botão de WhatsApp do site.',
+      area: 'whatsapp',
+      vertical: 'WhatsApp',
+      consentimento: 'sim',
       origem: 'floating-whatsapp',
-      pagina: location.pathname,
-      utm: {},
+      cliente: 'ONNE',
       criadoEm: new Date().toISOString()
     };
-    try {
-      var q = new URLSearchParams(location.search);
-      ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'].forEach(function (k) {
-        if (q.get(k)) payload.utm[k] = q.get(k);
-      });
-    } catch (err) {}
-    // Guarda localmente para futura sincronização com o CRM da Better.
+    if (window.ONNE && typeof window.ONNE.commonData === 'function') {
+      var common = window.ONNE.commonData(null);
+      Object.keys(common).forEach(function (k) { payload[k] = common[k]; });
+      payload.formulario = 'whatsapp';
+      payload.cliente = common.cliente || 'ONNE';
+      payload.origem = 'floating-whatsapp';
+    }
+    /* Fallback local: mantém o histórico mesmo se o envio ao CRM falhar. */
     try {
       var key = 'onne_wa_leads';
       var list = JSON.parse(localStorage.getItem(key) || '[]');
@@ -134,6 +142,11 @@ const WA_URL = `https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(WA_TEXT)}`;
       localStorage.setItem(key, JSON.stringify(list));
       sessionStorage.setItem('onne_wa_last', JSON.stringify(payload));
     } catch (err) {}
+    /* Envia ao CRM da Better (Apps Script) em paralelo; não atrasa a abertura
+       do WhatsApp nem bloqueia a conversa em caso de falha. */
+    if (window.ONNE && typeof window.ONNE.sendToCrm === 'function') {
+      window.ONNE.sendToCrm(payload);
+    }
     setStatus('Pronto! Abrindo a conversa…', 'success');
     if (submit) submit.disabled = true;
     var url = WA_URL;

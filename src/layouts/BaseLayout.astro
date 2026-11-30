@@ -94,6 +94,8 @@ const robots = noindex ? 'noindex, follow' : 'index, follow, max-image-preview:l
 <link rel="stylesheet" href="/assets/css/style.css">
 {path === '/demo-enterprise/' && <link rel="stylesheet" href="/assets/css/demo-enterprise.css">}
 {schema && <script type="application/ld+json" set:html={JSON.stringify(schema)}></script>}
+<!-- Carregado primeiro (defer) para expor window.ONNE aos demais scripts. -->
+<script is:inline src="/assets/js/main.js" defer></script>
 </head>
 <body class={bodyClass} data-vertical={vertical}>
 <a class="skip-link" href="#conteudo">Pular para o conteúdo</a>
@@ -105,7 +107,6 @@ const robots = noindex ? 'noindex, follow' : 'index, follow, max-image-preview:l
 <FloatingCta />
 <Footer />
 {import.meta.env.DEV && <DevMode />}
-<script is:inline src="/assets/js/main.js" defer></script>
 {path === '/agricultura/' && <script is:inline src="/assets/js/agras-compare.js" defer></script>}
 {path === '/acessorios/' && <script is:inline src="/assets/js/acessorios-slider.js" defer></script>}
 {path === '/criadores-e-audiovisual/' && <script is:inline src="/assets/js/escolha-slider.js" defer></script>}

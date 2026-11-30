@@ -212,18 +212,42 @@ Atualize o JSON-LD quando mudar:
 
 O `sitemap.xml` é gerado automaticamente a partir das páginas com `noindex: false`. A ordem e a prioridade ficam em `src/pages/sitemap.xml.ts`.
 
-## Formulários e CRM
+## Formulários e CRM (cliente ONNE)
 
-O comportamento está em `public/assets/js/main.js`.
+O comportamento está em `public/assets/js/main.js`. O destino é o **Google Apps Script
+que é o CRM da Better** para a ONNE (a própria planilha). Não há API externa, token
+nem webhook adicional: o site é 100% estático e envia direto para esse endpoint.
 
-- O endpoint atual é um Google Apps Script.
-- O formulário envia área de interesse, página de origem, título da página e UTMs.
-- Depois do envio, o usuário é levado para `/obrigado/`.
-- O Apps Script pode encaminhar os dados para o CRM via webhook/API ou por Make/Zapier/n8n.
+**Todos os 11 formulários** (`.lead-form`) e também o **botão flutuante de WhatsApp**
+enviam para o mesmo lugar, com o mesmo contrato de campos:
 
-Chaves de API devem ficar no Apps Script (ou em um backend), nunca no JavaScript público.
+| Campo | Conteúdo |
+|---|---|
+| `cliente` | sempre `ONNE` |
+| `nome`, `telefone`/`whatsapp`, `email`, `empresa`, `mensagem` | dados do lead |
+| `area`, `vertical` | área de interesse e rótulo da fila |
+| `consentimento` | `sim` / `nao` |
+| `origem`, `pagina`, `url`, `referrer` | contexto da conversão |
+| `formulario` | id do formulário ou `whatsapp` |
+| `enviadoEm` | timestamp ISO |
+| `utm_source`, `utm_medium`, `utm_campaign`, `utm_term`, `utm_content`, `gclid`, `fbclid` | atribuição |
+
+**UTMs:** lidas na entrada do site e consolidadas em `sessionStorage["onne_utm"]`.
+A **primeira atribuição da sessão prevalece**: se o usuário veio por um anúncio e
+depois navegou por páginas internas sem UTMs, a origem original é mantida até a
+conversão. O `document.referrer` é usado como fallback quando a URL não traz UTMs.
+
+Depois do envio, o usuário é levado para `/obrigado/`. O WhatsApp mantém ainda um
+registro em `localStorage["onne_wa_leads"]` como fallback caso o envio falhe, mas
+**também dispara o envio ao CRM** (sem atrasar a abertura do `wa.me`).
+
+> Chaves de API nunca ficam no JavaScript público. Se um dia o CRM exigir token,
+> ele deve ficar no Apps Script (ou em um backend).
 
 Para trocar o destino, altere `CONFIG.endpoint` em `public/assets/js/main.js`.
+Um formulário específico pode usar `data-endpoint="..."` para sobrescrever.
+O `main.js` expõe `window.ONNE.commonData()` e `window.ONNE.sendToCrm()` para
+outros componentes reaproveitarem o mesmo payload.
 
 ## Intro do drone
 
