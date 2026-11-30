@@ -364,6 +364,7 @@ function onOpen() {
     .createMenu('Onne')
     .addItem('Criar coluna de sincronização', 'criarColunaSincronizacao')
     .addItem('Sincronizar leads pendentes com o CRM', 'sincronizarPlanilha')
+    .addItem('Instalar sincronização automática (10 min)', 'instalarTrigger')
     .addItem('Diagnóstico (aba \"Diagnóstico CRM\")', 'diagnostico')
     .addToUi();
 }
@@ -388,6 +389,20 @@ function rowToParams_(headers, values) {
   return np;
 }
 
+/* Localiza a linha de cabeçalhos (pode não ser a linha 1). */
+function localizarCabecalho_(sh) {
+  var total = Math.min(10, sh.getLastRow());
+  var data = sh.getRange(1, 1, Math.max(1, total), sh.getLastColumn()).getValues();
+  var clean = function (h) { return String(h == null ? '' : h).trim(); };
+  for (var r = 0; r < data.length; r++) {
+    var keys = data[r].map(norm);
+    if (keys.indexOf('nome') !== -1 && (keys.indexOf('email') !== -1 || keys.indexOf('whatsapp') !== -1)) {
+      return { row: r + 1, headers: data[r].map(clean) };
+    }
+  }
+  return { row: 1, headers: data.length ? data[0].map(clean) : [] };
+}
+
 function sincronizarPlanilha() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sh = getLeadSheet_();
@@ -398,38 +413,61 @@ function sincronizarPlanilha() {
     return;
   }
 
-  var headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(function (h) {
-    return String(h == null ? '' : h).trim();
-  });
+  var cabecalho = localizarCabecalho_(sh);
+  var headers = cabecalho.headers;
   if (headers.indexOf(SYNC_HEADER) === -1) {
     headers.push(SYNC_HEADER);
-    sh.getRange(1, headers.length).setValue(SYNC_HEADER);
+    sh.getRange(cabecalho.row, headers.length).setValue(SYNC_HEADER);
   }
   var syncCol = headers.indexOf(SYNC_HEADER) + 1;
   var lastCol = Math.max(headers.length, sh.getLastColumn());
-  var values = sh.getRange(2, 1, sh.getLastRow() - 1, lastCol).getValues();
+  var firstDataRow = cabecalho.row + 1;
+  var totalRows = sh.getLastRow() - firstDataRow + 1;
+  if (totalRows <= 0) {
+    ss.toast('Não há linhas de dados abaixo do cabeçalho.', 'Onne → CRM', 8);
+    return;
+  }
+  var values = sh.getRange(firstDataRow, 1, totalRows, lastCol).getValues();
 
-  var ok = 0, erros = 0, pulados = 0;
+  var ok = 0, erros = 0, pulados = 0, vazios = 0;
   values.forEach(function (row, idx) {
+    var linha = firstDataRow + idx;
     var atual = String(row[syncCol - 1] == null ? '' : row[syncCol - 1]).trim();
     if (/^OK/i.test(atual)) { pulados++; return; }
     var np = rowToParams_(headers, row);
-    if (!np.nome && !np.email && !np.whatsapp && !np.telefone) { pulados++; return; }
+    if (!np.nome && !np.email && !np.whatsapp && !np.telefone) {
+      vazios++;
+      Logger.log('Linha ' + linha + ' pulada: sem nome/e-mail/whatsapp. Cabeçalhos: ' + headers.slice(0, 12).join(' | '));
+      return;
+    }
     try {
       var crm = pbCreateLead_(mapLead_(np));
-      sh.getRange(idx + 2, syncCol).setValue(
+      sh.getRange(linha, syncCol).setValue(
         'OK ' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm:ss') + ' · ' + crm.id
       );
       ok++;
     } catch (err) {
-      sh.getRange(idx + 2, syncCol).setValue('ERRO ' + String(err).slice(0, 200));
+      sh.getRange(linha, syncCol).setValue('ERRO ' + String(err).slice(0, 200));
       erros++;
+      Logger.log('Linha ' + linha + ': ' + String(err));
     }
   });
 
-  var resumo = 'Sincronizados: ' + ok + ' | Já marcados: ' + pulados + ' | Erros: ' + erros;
-  Logger.log(resumo + ' | aba: ' + sh.getName() + ' | coluna OK: ' + syncCol + ' | linhas: ' + values.length);
-  ss.toast(resumo, 'Onne → CRM', 8);
+  var resumo = 'Sincronizados: ' + ok + ' | Já marcados: ' + pulados + ' | Sem dados: ' + vazios + ' | Erros: ' + erros;
+  Logger.log(resumo + ' | aba: ' + sh.getName() + ' | cabeçalho linha ' + cabecalho.row + ' | coluna OK: ' + syncCol + ' | linhas: ' + totalRows);
+  ss.toast(resumo, 'Onne → CRM', 10);
+}
+
+function instalarTrigger() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'sincronizarPlanilha') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('sincronizarPlanilha')
+    .timeBased()
+    .everyMinutes(10)
+    .create();
+  ss.toast('Sincronização automática instalada (a cada 10 minutos).', 'Onne → CRM', 10);
 }
 
 /* Grava um relatório do que o script está vendo numa aba Diagnóstico CRM. */
@@ -446,16 +484,16 @@ function diagnostico() {
 
   var lastRow = sh.getLastRow(), lastCol = sh.getLastColumn();
   linhas.push('Linhas: ' + lastRow + ' | Colunas: ' + lastCol);
-  var headers = sh.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) {
-    return String(h == null ? '' : h).trim();
-  });
+  var cabecalho = localizarCabecalho_(sh);
+  var headers = cabecalho.headers;
+  linhas.push('Linha do cabeçalho: ' + cabecalho.row);
   linhas.push('Primeiros cabeçalhos: ' + headers.slice(0, 8).join(' | '));
   linhas.push('Últimos cabeçalhos: ' + headers.slice(-6).join(' | '));
 
   var syncIdx = headers.indexOf(SYNC_HEADER) + 1;
   linhas.push('Coluna "' + SYNC_HEADER + '": ' + (syncIdx ? syncIdx + ' (' + columnLetter_(syncIdx) + ')' : 'NÃO EXISTE'));
   if (syncIdx) {
-    var marks = sh.getRange(2, syncIdx, Math.max(1, lastRow - 1), 1).getValues().map(function (r) {
+    var marks = sh.getRange(cabecalho.row + 1, syncIdx, Math.max(1, lastRow - cabecalho.row), 1).getValues().map(function (r) {
       return String(r[0] == null ? '' : r[0]).trim();
     });
     var ok = marks.filter(function (v) { return /^OK/i.test(v); }).length;
@@ -470,9 +508,9 @@ function diagnostico() {
   try { pbToken_(); linhas.push('Login no PocketBase: OK'); }
   catch (e) { linhas.push('Login no PocketBase: ERRO ' + String(e)); }
 
-  if (lastRow > 1) {
-    var sample = rowToParams_(headers, sh.getRange(2, 1, 1, lastCol).getValues()[0]);
-    linhas.push('Exemplo de lead da linha 2: ' + JSON.stringify(mapLead_(sample)));
+  if (lastRow > cabecalho.row) {
+    var sample = rowToParams_(headers, sh.getRange(cabecalho.row + 1, 1, 1, lastCol).getValues()[0]);
+    linhas.push('Exemplo de lead da linha ' + (cabecalho.row + 1) + ': ' + JSON.stringify(mapLead_(sample)));
   }
 
   Logger.log(linhas.join('\n'));
