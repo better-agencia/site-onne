@@ -411,7 +411,7 @@
   /* Campos comuns a TODO lead enviado ao CRM da Better (cliente ONNE). */
   function commonData(form) {
     var data = {
-      cliente: CONFIG.cliente,
+      cliente: CONFIG.cliente || "ONNE",
       origem: window.location.pathname,
       pagina: document.title,
       url: window.location.href,
@@ -427,12 +427,18 @@
   window.ONNE.commonData = commonData;
 
   /* Envio padronizado ao Apps Script. Não lança erro: retorna Promise
-     que resolve true/false, para o chamador decidir o feedback. */
+     que resolve true/false, para o chamador decidir o feedback.
+     REGRA: nenhum lead sai sem cliente=ONNE. Se o chamador esquecer,
+     passar vazio ou enviar outro valor, corrigimos aqui na saída. */
   function sendToCrm(data, endpointOverride) {
     var endpoint = endpointOverride || CONFIG.endpoint;
     if (!endpoint) return Promise.resolve(true);
-    var qs = Object.keys(data).map(function (k) {
-      return encodeURIComponent(k) + "=" + encodeURIComponent(data[k] == null ? "" : data[k]);
+    var payload = Object.assign({}, data);
+    if (String(payload.cliente || "").trim() !== CONFIG.cliente) {
+      payload.cliente = CONFIG.cliente;
+    }
+    var qs = Object.keys(payload).map(function (k) {
+      return encodeURIComponent(k) + "=" + encodeURIComponent(payload[k] == null ? "" : payload[k]);
     }).join("&");
     return fetch(endpoint + (endpoint.indexOf("?") > -1 ? "&" : "?") + qs, { method: "GET", mode: "cors" })
       .then(function (res) { if (!res.ok) throw new Error("HTTP " + res.status); return res.text(); })

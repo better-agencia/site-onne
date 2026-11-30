@@ -3,6 +3,8 @@
 const WA_NUMBER = '5516997554669';
 const WA_TEXT = 'Olá, vim do site';
 const WA_URL = `https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(WA_TEXT)}`;
+// Fallback caso o main.js não tenha carregado: mantém o envio ao CRM vivo.
+const CRM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbziARCpnk-IMATan3XJfmYcJ8UAnRDUm7Nf-OMlu3n5khmjDleT-6_-wTqCXD84C9YOGA/exec';
 ---
 <div class="fab-stack">
   <button class="fab fab--wa" type="button" data-wa-open aria-controls="wa-panel" aria-expanded="false" aria-label="Falar no WhatsApp">
@@ -42,7 +44,7 @@ const WA_URL = `https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(WA_TEXT)}`;
   </div>
 </div>
 
-<script is:inline define:vars={{ WA_URL, WA_TEXT }}>
+<script is:inline define:vars={{ WA_URL, WA_TEXT, CRM_ENDPOINT }}>
 (function () {
   var openBtn = document.querySelector('[data-wa-open]');
   var panel = document.querySelector('[data-wa-panel]');
@@ -142,10 +144,32 @@ const WA_URL = `https://wa.me/${WA_NUMBER}?text=${encodeURIComponent(WA_TEXT)}`;
       localStorage.setItem(key, JSON.stringify(list));
       sessionStorage.setItem('onne_wa_last', JSON.stringify(payload));
     } catch (err) {}
+    /* REGRA: nenhum lead sai sem cliente=ONNE, mesmo que o main.js falhe. */
+    payload.cliente = 'ONNE';
+    payload.formulario = 'whatsapp';
+    payload.origem = 'floating-whatsapp';
     /* Envia ao CRM da Better (Apps Script) em paralelo; não atrasa a abertura
-       do WhatsApp nem bloqueia a conversa em caso de falha. */
+       do WhatsApp nem bloqueia a conversa em caso de falha.
+       Fallback proprio caso window.ONNE ainda nao exista. */
     if (window.ONNE && typeof window.ONNE.sendToCrm === 'function') {
       window.ONNE.sendToCrm(payload);
+    } else {
+      /* Caminho degradado: garante o contrato minimo sem depender do main.js. */
+      payload.enviadoEm = new Date().toISOString();
+      payload.pagina = document.title;
+      payload.url = location.href;
+      payload.referrer = document.referrer || '';
+      try {
+        var q0 = new URLSearchParams(location.search);
+        ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid', 'fbclid'].forEach(function (k) {
+          if (!payload[k]) payload[k] = q0.get(k) || '';
+        });
+      } catch (err) {}
+      var ep = (window.ONNE && window.ONNE.CONFIG && window.ONNE.CONFIG.endpoint) || CRM_ENDPOINT;
+      var qs = Object.keys(payload).map(function (k) {
+        return encodeURIComponent(k) + '=' + encodeURIComponent(payload[k] == null ? '' : payload[k]);
+      }).join('&');
+      fetch(ep + (ep.indexOf('?') > -1 ? '&' : '?') + qs, { method: 'GET', mode: 'cors' }).catch(function () {});
     }
     setStatus('Pronto! Abrindo a conversa…', 'success');
     if (submit) submit.disabled = true;
