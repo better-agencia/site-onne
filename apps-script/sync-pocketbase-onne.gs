@@ -4,9 +4,9 @@
    Substitua o Code.gs pelo conteúdo deste arquivo e publique uma nova versão.
    A URL /exec usada por public/assets/js/main.js continua a mesma.
 
-   Credenciais do CRM ficam em Projeto → Propriedades do script (nunca no código):
-     PB_EMAIL     = usuário admin da conta Onne no CRM
-     PB_PASSWORD  = senha atual desse usuário
+   Credenciais do CRM e ID da planilha ficam nas constantes abaixo.
+   Para sincronizar os leads já existentes, execute a função sincronizarPlanilha
+   no editor do Apps Script (seletor de função ao lado de "Executar").
 
    appsscript.json precisa dos escopos:
      "oauthScopes": [
@@ -21,6 +21,13 @@ var CONTA_CLIENTE = 'Onne';
 var TARGET_SHEET = 'Leads';
 var SYNC_HEADER = 'Sincronizado no CRM';
 
+/* Credenciais de integração (conta Onne no CRM). */
+var PB_EMAIL = 'integracao@onne.better';
+var PB_PASSWORD = 'YankBetter2026';
+
+/* ID da planilha completa, para o script funcionar mesmo sendo avulso. */
+var SHEET_ID = '1_nHmC4AzrvyAyGv0TnVqitXAkBIDMkq5sWeGIXhPkUY';
+
 var ACCENTS = 'áàãâäéêèíìóõôöúüç';
 var PLAIN = 'aaaaaeeeeiioooouuuc';
 
@@ -33,6 +40,15 @@ function norm(s) {
     out += idx > -1 ? PLAIN.charAt(idx) : c;
   }
   return out.replace(/[^a-z0-9]/g, '');
+}
+
+/* Funciona tanto preso à planilha quanto como script avulso. */
+function getSpreadsheet_() {
+  if (SHEET_ID) {
+    try { return SpreadsheetApp.openById(SHEET_ID); } catch (err) {}
+  }
+  try { return SpreadsheetApp.getActiveSpreadsheet(); } catch (err) {}
+  return null;
 }
 
 /* Cabeçalhos amigáveis da planilha completa (ordem atual). Colunas extras
@@ -95,7 +111,7 @@ var HEADER_BY_KEY = {
 
 function sheet_(e) {
   var p = (e && e.parameter) || {};
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getSpreadsheet_();
   var all = ss.getSheets();
   var sh = null;
   for (var i = 0; i < all.length; i++) {
@@ -169,13 +185,10 @@ function sheet_(e) {
 /* ------------------------------ PocketBase -------------------------------- */
 
 function pbCredentials_() {
-  var props = PropertiesService.getScriptProperties();
-  var email = props.getProperty('PB_EMAIL');
-  var password = props.getProperty('PB_PASSWORD');
-  if (!email || !password) {
-    throw new Error('Configure PB_EMAIL e PB_PASSWORD em Projeto → Propriedades do script.');
+  if (!PB_EMAIL || !PB_PASSWORD) {
+    throw new Error('PB_EMAIL e PB_PASSWORD não estão definidos no código do Apps Script.');
   }
-  return { email: email, password: password };
+  return { email: PB_EMAIL, password: PB_PASSWORD };
 }
 
 function pbToken_() {
@@ -330,7 +343,7 @@ function doGet(e) {
 /* --------------------- Sincronização das linhas antigas -------------------- */
 
 function getLeadSheet_() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getSpreadsheet_();
   var sheets = ss.getSheets();
   for (var i = 0; i < sheets.length; i++) {
     if (String(sheets[i].getName()).toLowerCase() === TARGET_SHEET.toLowerCase()) return sheets[i];
@@ -350,23 +363,9 @@ function garantirColunaSync_() {
   return true;
 }
 
-/* Pede as credenciais na hora e guarda nas propriedades do script (não no código). */
-function configurarCredenciais() {
-  var ui = SpreadsheetApp.getUi();
-  var email = ui.prompt('CRM Onne', 'E-mail de integração:', ui.ButtonSet.OK_CANCEL);
-  if (email.getSelectedButton() !== ui.Button.OK) return;
-  var senha = ui.prompt('CRM Onne', 'Senha do usuário de integração:', ui.ButtonSet.OK_CANCEL);
-  if (senha.getSelectedButton() !== ui.Button.OK) return;
-  PropertiesService.getScriptProperties().setProperties({
-    PB_EMAIL: email.getResponseText().trim(),
-    PB_PASSWORD: senha.getResponseText()
-  });
-  ui.alert('Credenciais salvas nas propriedades do script.');
-}
-
 function criarColunaSincronizacao() {
   var criada = garantirColunaSync_();
-  SpreadsheetApp.getActiveSpreadsheet().toast(
+  getSpreadsheet_().toast(
     criada ? 'Coluna "' + SYNC_HEADER + '" criada.' : 'A coluna já existe.',
     'Onne → CRM', 6
   );
@@ -376,7 +375,6 @@ function onOpen() {
   try { garantirColunaSync_(); } catch (err) {}
   SpreadsheetApp.getUi()
     .createMenu('Onne')
-    .addItem('Configurar credenciais do CRM', 'configurarCredenciais')
     .addItem('Criar coluna de sincronização', 'criarColunaSincronizacao')
     .addItem('Sincronizar leads pendentes com o CRM', 'sincronizarPlanilha')
     .addItem('Instalar sincronização automática (10 min)', 'instalarTrigger')
@@ -419,7 +417,7 @@ function localizarCabecalho_(sh) {
 }
 
 function sincronizarPlanilha() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getSpreadsheet_();
   var sh = getLeadSheet_();
   if (!sh || sh.getLastRow() < 2) {
     var msg = 'Nenhuma linha de lead encontrada na aba ' + (sh ? sh.getName() : '(nenhuma)');
@@ -474,7 +472,7 @@ function sincronizarPlanilha() {
 }
 
 function instalarTrigger() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getSpreadsheet_();
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (t.getHandlerFunction() === 'sincronizarPlanilha') ScriptApp.deleteTrigger(t);
   });
@@ -487,7 +485,7 @@ function instalarTrigger() {
 
 /* Grava um relatório do que o script está vendo numa aba Diagnóstico CRM. */
 function diagnostico() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var ss = getSpreadsheet_();
   var sh = getLeadSheet_();
   var linhas = [];
   linhas.push('Planilha ativa: ' + (ss ? ss.getName() : '(nenhuma)'));
@@ -517,9 +515,8 @@ function diagnostico() {
     if (err) linhas.push('Exemplo de ERRO: ' + marks.filter(function (v) { return /^ERRO/i.test(v); })[0]);
   }
 
-  var props = PropertiesService.getScriptProperties();
-  linhas.push('PB_EMAIL: ' + (props.getProperty('PB_EMAIL') || 'NÃO CONFIGURADO'));
-  linhas.push('PB_PASSWORD: ' + (props.getProperty('PB_PASSWORD') ? 'configurado' : 'NÃO CONFIGURADO'));
+  linhas.push('PB_EMAIL (no código): ' + (PB_EMAIL || 'NÃO DEFINIDO'));
+  linhas.push('PB_PASSWORD (no código): ' + (PB_PASSWORD ? 'definido' : 'NÃO DEFINIDO'));
   try { pbToken_(); linhas.push('Login no PocketBase: OK'); }
   catch (e) { linhas.push('Login no PocketBase: ERRO ' + String(e)); }
 
