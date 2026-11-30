@@ -418,6 +418,10 @@ function localizarCabecalho_(sh) {
 
 function sincronizarPlanilha() {
   var ss = getSpreadsheet_();
+  if (!ss) {
+    Logger.log('Não foi possível abrir a planilha. Verifique SHEET_ID e o escopo spreadsheets.');
+    return;
+  }
   var sh = getLeadSheet_();
   if (!sh || sh.getLastRow() < 2) {
     var msg = 'Nenhuma linha de lead encontrada na aba ' + (sh ? sh.getName() : '(nenhuma)');
@@ -486,6 +490,10 @@ function instalarTrigger() {
 /* Grava um relatório do que o script está vendo numa aba Diagnóstico CRM. */
 function diagnostico() {
   var ss = getSpreadsheet_();
+  if (!ss) {
+    Logger.log('Não foi possível abrir a planilha. Verifique SHEET_ID e o escopo spreadsheets.');
+    return;
+  }
   var sh = getLeadSheet_();
   var linhas = [];
   linhas.push('Planilha ativa: ' + (ss ? ss.getName() : '(nenhuma)'));
